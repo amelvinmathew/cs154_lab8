@@ -18,7 +18,14 @@ page_fault          = pyrtl.WireVector(bitwidth=1, name="page_fault")
 state               = pyrtl.Register(bitwidth=2, name="state")
 base_register       = pyrtl.Const(0x3FFBFF, bitwidth=22)
 
+query_addr = pyrtl.Register(bitwidth=32, name="query_addr")
+mem_read_data = main_memory[query_addr]
+page_fault <<= (state != 0) & (mem_read_data[31] == 0)
+
 # Step 1 : Split input into the three offsets
+offset1 = virtual_addr_i[22:32]
+offset2 = virtual_addr_i[12:22]
+offset3 = virtual_addr_i[0:12]
 
 # Step 2 : UPDATE STATE according to state diagram in instructions
 
@@ -26,7 +33,76 @@ base_register       = pyrtl.Const(0x3FFBFF, bitwidth=22)
 
 # Step 4 : Determine the outputs based on the last level of the page table walk
 
+with pyrtl.conditional_assignment:
+    with reset_i:
+        state.next |= 0
+        query_addr.next |= 0
+        physical_addr_o |= 0
+        dirty_o |= 0
+        valid_o |= 0
+        ref_o |= 0
+        error_code_o |= 0
+        finished_walk_o |= 0
+    with pyrtl.otherwise:
+        
+        with state == 0:
+            physical_addr_o |= 0
+            dirty_o |= 0
+            valid_o |= 0
+            ref_o |= 0
+            error_code_o |= 0
+            finished_walk_o |= 0
+            
+            with new_req_i:
+                state.next |= 1
+                query_addr.next |= pyrtl.concat(base_register, offset1)
 
+        with state == 1:
+            physical_addr_o |= 0
+            dirty_o |= mem_read_data[30]
+            valid_o |= mem_read_data[31]
+            ref_o   |= mem_read_data[29]
+            
+            with page_fault:
+                error_code_o |= 1
+                finished_walk_o |= 1
+                state.next |= 0
+            with pyrtl.otherwise:
+                error_code_o |= 0
+                finished_walk_o |= 0
+                state.next |= 2
+                query_addr.next |= pyrtl.concat(mem_read_data[0:22], offset2)
+
+        with state == 2:
+            dirty_o |= mem_read_data[30]
+            valid_o |= mem_read_data[31]
+            ref_o   |= mem_read_data[29]
+            finished_walk_o |= 1
+            state.next |= 0
+            
+            with page_fault:
+                error_code_o |= 1
+                physical_addr_o |= 0
+            with pyrtl.otherwise:
+                with (req_type_i == 1) & (mem_read_data[28] == 0):
+                    error_code_o |= 2
+                    physical_addr_o |= 0
+                with pyrtl.otherwise:
+                    with (req_type_i == 0) & (mem_read_data[27] == 0):
+                        error_code_o |= 4
+                        physical_addr_o |= 0
+                    with pyrtl.otherwise:
+                        error_code_o |= 0
+                        physical_addr_o |= pyrtl.concat(mem_read_data[0:20], offset3)
+                        
+        with state == 3: 
+            physical_addr_o |= 0
+            dirty_o |= 0
+            valid_o |= 0
+            ref_o |= 0
+            error_code_o |= 0
+            finished_walk_o |= 0
+            state.next |= 0
 
 if __name__ == "__main__":
 
