@@ -83,6 +83,60 @@ with state == 2:
                 error_code_o |= 0
                 physical_addr_o |= pyrtl.concat(mem_read_data[0:20], offset3)
 
+def testComprehensivePTW(self):
+    sim_trace = pyrtl.SimulationTrace()
+    sim = pyrtl.Simulation(tracer=sim_trace)
+
+    def step(new_req, addr, req_type, mem_data):
+        sim.step({
+            new_req_i: new_req,
+            virt_addr_i: addr,
+            req_type_i: req_type,
+            mem_read_data: mem_data
+        })
+
+    step(1, 0x12345678, 0, 0)
+    step(0, 0, 0, 0b111 << 29 | 0xABCDE)
+    step(0, 0, 0, (1 << 31) | (1 << 27) | (1 << 28) | 0x12345)
+
+    assert sim.inspect(finished_walk_o) == 1
+    assert sim.inspect(error_code_o) == 0
+
+    sim = pyrtl.Simulation(tracer=sim_trace)
+
+    step(1, 0x11111111, 0, 0)
+    step(0, 0, 0, (1 << 31) | 0xAAAAA)
+    step(0, 0, 0, (1 << 31) | (1 << 28) | 0xBBBBB)
+
+    assert sim.inspect(error_code_o) == 4
+
+    sim = pyrtl.Simulation(tracer=sim_trace)
+
+    step(1, 0x22222222, 1, 0)
+    step(0, 0, 1, (1 << 31) | 0xAAAAA)
+    step(0, 0, 1, (1 << 31) | (1 << 27) | 0xBBBBB)
+
+    assert sim.inspect(error_code_o) == 2
+
+    sim = pyrtl.Simulation(tracer=sim_trace)
+
+    step(1, 0x33333333, 0, 0)
+    step(1, 0x99999999, 0, (1 << 31) | 0xAAAAA)
+    step(0, 0, 0, (1 << 31) | (1 << 27) | (1 << 28) | 0xBBBBB)
+
+    assert sim.inspect(finished_walk_o) == 1
+    assert sim.inspect(error_code_o) == 0
+
+    sim = pyrtl.Simulation(tracer=sim_trace)
+
+    step(1, 0x44444444, 0, 0)
+    step(0, 0, 0, (1 << 31) | (1 << 30) | (1 << 29) | 0xAAAAA)
+
+    assert sim.inspect(valid_o) == 1
+    assert sim.inspect(dirty_o) == 1
+    assert sim.inspect(ref_o) == 1
+
+
 if __name__ == "__main__":
 
     """
@@ -111,3 +165,5 @@ if __name__ == "__main__":
     assert (sim_trace.trace["physical_addr_o"][-1] == 0x61d26db3)
     assert (sim_trace.trace["error_code_o"][-1] == 0x0)
     assert (sim_trace.trace["dirty_o"][-1] == 0x0)
+
+    testComprehensivePTW()
