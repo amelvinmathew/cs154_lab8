@@ -78,21 +78,23 @@ with pyrtl.conditional_assignment:
 write_error = (state == 2) & ~page_fault & req_type_i & ~mem_writable
 read_error  = (state == 2) & ~page_fault & ~req_type_i & ~mem_readable
 
-success = (state == 2) & ~page_fault & ~write_error & ~read_error
+translation_success = (state == 2) & ~page_fault
 
 # Step 4 : Determine the outputs based on the last level of the page table walk
 
-valid_o <<= pyrtl.select(state != 0, falsecase=pyrtl.Const(0, 1), truecase=mem_valid)
-dirty_o <<= pyrtl.select(state != 0, falsecase=pyrtl.Const(0, 1), truecase=mem_dirty)
-ref_o   <<= pyrtl.select(state != 0, falsecase=pyrtl.Const(0, 1), truecase=mem_ref)
+is_active_output = (state != 0) & ~reset_i
+
+valid_o <<= pyrtl.select(is_active_output, falsecase=pyrtl.Const(0, 1), truecase=mem_valid)
+dirty_o <<= pyrtl.select(is_active_output, falsecase=pyrtl.Const(0, 1), truecase=mem_dirty)
+ref_o   <<= pyrtl.select(is_active_output, falsecase=pyrtl.Const(0, 1), truecase=mem_ref)
 
 physical_addr_o <<= pyrtl.select(
-    success,
+    translation_success & ~reset_i,
     falsecase=pyrtl.Const(0, 32),
     truecase=pyrtl.concat(mem_l2_phys, offset3_lat)
 )
 
-error_code_o <<= pyrtl.select(
+raw_error_code = pyrtl.select(
     page_fault,
     falsecase=pyrtl.select(
         write_error,
@@ -106,7 +108,10 @@ error_code_o <<= pyrtl.select(
     truecase=pyrtl.Const(1, 3)
 )
 
-finished_walk_o <<= ((state == 1) & page_fault) | (state == 2) | (reset_i & (state != 0))
+error_code_o <<= pyrtl.select(reset_i, falsecase=raw_error_code, truecase=pyrtl.Const(0, 3))
+
+raw_finished_walk = ((state == 1) & page_fault) | (state == 2)
+finished_walk_o <<= pyrtl.select(reset_i, falsecase=raw_finished_walk, truecase=pyrtl.Const(0, 1))
 
 
 if __name__ == "__main__":
@@ -137,3 +142,40 @@ if __name__ == "__main__":
     assert (sim_trace.trace["physical_addr_o"][-1] == 0x61d26db3)
     assert (sim_trace.trace["error_code_o"][-1] == 0x0)
     assert (sim_trace.trace["dirty_o"][-1] == 0x0)
+
+    def reset_sim(sim):
+        sim.step({new_req_i: 0, reset_i: 1, virtual_addr_i: 0, req_type_i: 0})
+        
+    sim_trace = pyrtl.SimulationTrace()
+    sim = pyrtl.Simulation(tracer=sim_trace, memory_value_map={main_memory: memory})
+
+    print("Running testCorrectReadableSignalAndErrorCode...")
+    reset_sim(sim)
+    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0389DB3, req_type_i: 0})
+    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0389DB3, req_type_i: 0})
+    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0389DB3, req_type_i: 0})
+    assert sim_trace.trace["error_code_o"][-1] == 4
+    assert sim_trace.trace["physical_addr_o"][-1] != 0 # Should evaluate the translation anyway
+
+    print("Running testCorrectWritableSignalAndErrorCode...")
+    reset_sim(sim)
+    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 1})
+    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 1})
+    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 1})
+    assert sim_trace.trace["error_code_o"][-1] == 2
+    assert sim_trace.trace["physical_addr_o"][-1] != 0
+
+    print("Running testCorrectSequence (Reset Mid-Walk)...")
+    reset_sim(sim)
+    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # Cycle 0
+    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # Cycle 1
+    sim.step({new_req_i: 0, reset_i: 1, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # Cycle 2 (Reset forced)
+    assert sim_trace.trace["finished_walk_o"][-1] == 0
+    assert sim_trace.trace["error_code_o"][-1] == 0
+    
+    print("Running testReqNewAfterCycleOne...")
+    reset_sim(sim)
+    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # State 0
+    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # State 1: new_req_i should be safely ignored
+    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # State 2
+    assert sim_trace.trace["finished_walk_o"][-1] == 1
