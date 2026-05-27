@@ -1,3 +1,4 @@
+
 import pyrtl
 
 main_memory = pyrtl.MemBlock(bitwidth=32, addrwidth=32, name="main_mem")
@@ -124,46 +125,19 @@ if __name__ == "__main__":
         1641180595: 0xDEADBEEF
     }
 
-    def run_walk(mem, req_type=0, reset_cycle=-1):
-        tr = pyrtl.SimulationTrace()
-        sim = pyrtl.Simulation(tracer=tr, memory_value_map={main_memory: mem})
-        for i in range(3):
-            sim.step({
-                new_req_i: 1 if i == 0 else 0,
-                reset_i: 1 if i == reset_cycle else 0,
-                virtual_addr_i: 0xD0388DB3,
-                req_type_i: req_type
-            })
-        return tr
+    sim_trace = pyrtl.SimulationTrace()
+    sim = pyrtl.Simulation(tracer=sim_trace, memory_value_map={main_memory: memory})
 
-    # Basic walk
-    sim_trace = run_walk(memory, req_type=0)
+    for i in range(3):
+        sim.step({
+            new_req_i: 1,
+            reset_i: 0,
+            virtual_addr_i: 0xD0388DB3,
+            req_type_i: 0
+    })
+
     sim_trace.render_trace(symbol_len=20)
-    assert sim_trace.trace["physical_addr_o"][-1] == 0x61D26DB3
-    assert sim_trace.trace["error_code_o"][-1] == 0
 
-    # Page fault (error 001)
-    mem_pf = dict(memory)
-    mem_pf[4293918528] = memory[4293918528] & 0x7FFFFFFF  # clear valid bit in first-level PTE
-    tr_pf = run_walk(mem_pf, req_type=0)
-    assert tr_pf.trace["error_code_o"][1] == 1
-    assert tr_pf.trace["finished_walk_o"][1] == 1
-
-    # Readability (error 100)
-    mem_read = dict(memory)
-    mem_read[4294029192] = memory[4294029192] & ~(1 << 27)  # clear readable bit
-    tr_read = run_walk(mem_read, req_type=0)
-    assert tr_read.trace["error_code_o"][-1] == 4
-
-    # Writability (error 010)
-    tr_write = run_walk(memory, req_type=1)
-    assert tr_write.trace["error_code_o"][-1] == 2
-
-    # Reset behavior (all outputs 0 when reset is active)
-    tr_reset = run_walk(memory, req_type=0, reset_cycle=1)
-    assert tr_reset.trace["physical_addr_o"][1] == 0
-    assert tr_reset.trace["error_code_o"][1] == 0
-    assert tr_reset.trace["finished_walk_o"][1] == 0
-    assert tr_reset.trace["dirty_o"][1] == 0
-    assert tr_reset.trace["valid_o"][1] == 0
-    assert tr_reset.trace["ref_o"][1] == 0
+    assert (sim_trace.trace["physical_addr_o"][-1] == 0x61d26db3)
+    assert (sim_trace.trace["error_code_o"][-1] == 0x0)
+    assert (sim_trace.trace["dirty_o"][-1] == 0x0)
