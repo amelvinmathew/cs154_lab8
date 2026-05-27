@@ -18,14 +18,95 @@ page_fault          = pyrtl.WireVector(bitwidth=1, name="page_fault")
 state               = pyrtl.Register(bitwidth=2, name="state")
 base_register       = pyrtl.Const(0x3FFBFF, bitwidth=22)
 
+addr_reg         = pyrtl.Register(bitwidth=32, name="addr_reg")
+virtual_addr_reg = pyrtl.Register(bitwidth=32, name="virtual_addr_reg")
+
 # Step 1 : Split input into the three offsets
+
+offset1 = virtual_addr_i[22:32]
+offset2 = virtual_addr_i[12:22]
+offset3 = virtual_addr_i[0:12]
+
+offset2_lat = virtual_addr_reg[12:22]
+offset3_lat = virtual_addr_reg[0:12]
+
+mem_out = main_memory[addr_reg]
+
+mem_valid    = mem_out[31]
+mem_dirty    = mem_out[30]
+mem_ref      = mem_out[29]
+mem_writable = mem_out[28]
+mem_readable = mem_out[27]
+mem_l1_next  = mem_out[0:22]
+mem_l2_phys  = mem_out[0:20]
+
+page_fault <<= (state != 0) & ~mem_valid
 
 # Step 2 : UPDATE STATE according to state diagram in instructions
 
+with pyrtl.conditional_assignment:
+    with reset_i:
+        state.next |= 0
+        addr_reg.next |= 0
+        virtual_addr_reg.next |= virtual_addr_reg
+    with pyrtl.otherwise:
+        with state == 0:
+            with new_req_i:
+                state.next |= 1
+                addr_reg.next |= pyrtl.concat(base_register, offset1)
+                virtual_addr_reg.next |= virtual_addr_i
+            with pyrtl.otherwise:
+                state.next |= 0
+                addr_reg.next |= addr_reg
+                virtual_addr_reg.next |= virtual_addr_reg
+        with state == 1:
+            with page_fault:
+                state.next |= 0
+                addr_reg.next |= 0
+                virtual_addr_reg.next |= virtual_addr_reg
+            with pyrtl.otherwise:
+                state.next |= 2
+                addr_reg.next |= pyrtl.concat(mem_l1_next, offset2_lat)
+                virtual_addr_reg.next |= virtual_addr_reg
+        with state == 2:
+            state.next |= 0
+            addr_reg.next |= 0
+            virtual_addr_reg.next |= virtual_addr_reg
+
 # Step 3 : Determine physical address by walking the page table structure
+
+write_error = (state == 2) & ~page_fault & req_type_i & ~mem_writable
+read_error  = (state == 2) & ~page_fault & ~req_type_i & ~mem_readable
+
+success = (state == 2) & ~page_fault & ~write_error & ~read_error
 
 # Step 4 : Determine the outputs based on the last level of the page table walk
 
+valid_o <<= pyrtl.select(state != 0, falsecase=pyrtl.Const(0, 1), truecase=mem_valid)
+dirty_o <<= pyrtl.select(state != 0, falsecase=pyrtl.Const(0, 1), truecase=mem_dirty)
+ref_o   <<= pyrtl.select(state != 0, falsecase=pyrtl.Const(0, 1), truecase=mem_ref)
+
+physical_addr_o <<= pyrtl.select(
+    success,
+    falsecase=pyrtl.Const(0, 32),
+    truecase=pyrtl.concat(mem_l2_phys, offset3_lat)
+)
+
+error_code_o <<= pyrtl.select(
+    page_fault,
+    falsecase=pyrtl.select(
+        write_error,
+        falsecase=pyrtl.select(
+            read_error,
+            falsecase=pyrtl.Const(0, 3),
+            truecase=pyrtl.Const(4, 3)
+        ),
+        truecase=pyrtl.Const(2, 3)
+    ),
+    truecase=pyrtl.Const(1, 3)
+)
+
+finished_walk_o <<= ((state == 1) & page_fault) | (state == 2) | (reset_i & (state != 0))
 
 
 if __name__ == "__main__":
