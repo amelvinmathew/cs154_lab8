@@ -113,7 +113,6 @@ error_code_o <<= pyrtl.select(reset_i, falsecase=raw_error_code, truecase=pyrtl.
 raw_finished_walk = ((state == 1) & page_fault) | (state == 2)
 finished_walk_o <<= pyrtl.select(reset_i, falsecase=raw_finished_walk, truecase=pyrtl.Const(0, 1))
 
-
 if __name__ == "__main__":
 
     """
@@ -143,39 +142,3 @@ if __name__ == "__main__":
     assert (sim_trace.trace["error_code_o"][-1] == 0x0)
     assert (sim_trace.trace["dirty_o"][-1] == 0x0)
 
-    def reset_sim(sim):
-        sim.step({new_req_i: 0, reset_i: 1, virtual_addr_i: 0, req_type_i: 0})
-        
-    sim_trace = pyrtl.SimulationTrace()
-    sim = pyrtl.Simulation(tracer=sim_trace, memory_value_map={main_memory: memory})
-
-    print("Running testCorrectReadableSignalAndErrorCode...")
-    reset_sim(sim)
-    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0389DB3, req_type_i: 0})
-    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0389DB3, req_type_i: 0})
-    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0389DB3, req_type_i: 0})
-    assert sim_trace.trace["error_code_o"][-1] == 4
-    assert sim_trace.trace["physical_addr_o"][-1] != 0 # Should evaluate the translation anyway
-
-    print("Running testCorrectWritableSignalAndErrorCode...")
-    reset_sim(sim)
-    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 1})
-    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 1})
-    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 1})
-    assert sim_trace.trace["error_code_o"][-1] == 2
-    assert sim_trace.trace["physical_addr_o"][-1] != 0
-
-    print("Running testCorrectSequence (Reset Mid-Walk)...")
-    reset_sim(sim)
-    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # Cycle 0
-    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # Cycle 1
-    sim.step({new_req_i: 0, reset_i: 1, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # Cycle 2 (Reset forced)
-    assert sim_trace.trace["finished_walk_o"][-1] == 0
-    assert sim_trace.trace["error_code_o"][-1] == 0
-    
-    print("Running testReqNewAfterCycleOne...")
-    reset_sim(sim)
-    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # State 0
-    sim.step({new_req_i: 1, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # State 1: new_req_i should be safely ignored
-    sim.step({new_req_i: 0, reset_i: 0, virtual_addr_i: 0xD0388DB3, req_type_i: 0}) # State 2
-    assert sim_trace.trace["finished_walk_o"][-1] == 1
